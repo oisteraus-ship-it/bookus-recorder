@@ -17,7 +17,9 @@
   #stat{font-size:.95rem;font-weight:700;min-height:1.4em}
   .box{border:1.5px solid #e3d5bf;border-radius:14px;background:#fff;padding:10px 12px}
   .lab{font-size:.72rem;font-weight:800;color:#8a7a66;margin-bottom:4px}
-  #ai{font-size:1rem;line-height:1.45;min-height:2.9em;max-height:9em;overflow:auto}
+  #ai{font-size:1rem;line-height:1.45;min-height:2.9em;max-height:38vh;overflow:auto;-webkit-overflow-scrolling:touch}
+  .dot.go{background:#1e9e5a;animation:pulse 1.1s infinite}
+  #stat.go{color:#167a44}
   #me{font-size:1rem;line-height:1.45;min-height:2.9em;color:#0f766e;font-weight:600}
   #me.dim{color:#9aa}
   .foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}
@@ -33,16 +35,16 @@
   <div class="box"><div class="lab">내가 한 말</div><div id="me" class="dim">아직 없어요</div></div>
   <div class="foot">
     <button id="closeBtn" type="button">⌨️ 그만 듣고 키보드로 답하기</button>
-    <div class="note">이 창은 닫지 말고 그대로 두세요. AI 의 말이 끝나면 저절로 듣기 시작해요. 처음 한 번은 마이크를 <b>허용</b>해 주세요.</div>
+    <div class="note">이 창은 닫지 말고 그대로 두세요. AI 의 말이 끝나고 <b>초록색 "지금 말하세요"</b>가 뜨면 말해요. 처음 한 번은 마이크를 <b>허용</b>해 주세요.</div>
   </div>
 
 <script>
-/* BOOKUS 듣는 창 (2026-12-24)
+/* BOOKUS 듣는 창 (2026-12-24, 12-25 고침)
    학습앱 틀 안에서는 마이크가 막혀 있어서, 이 창이 대신 듣고 받아쓴 글만 학습앱에 넘긴다.
    받아쓰기는 브라우저가 한다(요금 없음). 이 창에는 학생 정보도 키도 없다.
 
    주고받는 말 (postMessage)
-     이 창 → 학습앱 : TALK_READY{sr}  TALK_INTERIM{text,n}  TALK_HEARD{text,n}  TALK_NOMATCH{n}  TALK_ERR{reason}
+     이 창 → 학습앱 : TALK_READY{sr}  TALK_INTERIM{text,n}  TALK_HEARD{text,n}  TALK_NOMATCH{n}  TALK_ERR{reason}  TALK_TICK(0.2초마다)
      학습앱 → 이 창 : TALK_INIT{lang}  TALK_AI{text}  TALK_LISTEN{lang,n}  TALK_STOP  TALK_BYE            */
 (function(){
   var $=function(id){ return document.getElementById(id); };
@@ -57,7 +59,7 @@
     return false;
   }
   function send(m){ try{ if(opener_)opener_.postMessage(m, parentOrigin||'*'); }catch(e){} }
-  function stat(t,mode){ $('stat').textContent=t; $('dot').className='dot'+(mode?(' '+mode):''); }
+  function stat(t,mode){ $('stat').textContent=t; $('stat').className=(mode==='go'?'go':''); $('dot').className='dot'+(mode?(' '+mode):''); }
 
   var LISTEN_MAX=90000;          // 한 차례에 기다리는 최대 시간
   var END_FINAL=1500;            // 확정된 말이 나온 뒤 이만큼 조용하면 끝
@@ -65,10 +67,10 @@
   var cur=null, rec=null;
 
   function stopRec(){ if(rec){ var r=rec; rec=null; try{ r.onresult=r.onerror=r.onend=null; r.abort(); }catch(e){} } }
-  function clearTimers(){ if(cur){ clearTimeout(cur.endT); clearTimeout(cur.maxT); clearTimeout(cur.reT); } }
+  function clearTimers(){ if(cur){ clearTimeout(cur.endT); clearTimeout(cur.maxT); clearTimeout(cur.reT); clearTimeout(cur.liveT); clearTimeout(cur.goT); } }
   function finish(kind){
     if(!cur||cur.done)return; cur.done=true; clearTimers(); stopRec();
-    var n=cur.n, text=(cur.finals+' '+cur.interim).replace(/\s+/g,' ').trim();
+    var n=cur.n, text=joinParts([cur.finals,cur.interim]);
     cur=null;
     if(kind==='heard'&&text){ $('me').textContent=text; $('me').className=''; stat('보냈어요. AI 가 대답하는 중…','wait'); send({type:'TALK_HEARD',text:text,n:n}); }
     else if(kind==='stop'){ stat('잠깐 쉬어요','wait'); }
@@ -80,18 +82,39 @@
     if(!hasAny)return;
     cur.endT=setTimeout(function(){ finish('heard'); }, hasFinal&&!cur.interim.trim()?END_FINAL:END_INTERIM);
   }
+  /* 확정된 조각들을 한 문장으로. 브라우저에 따라 조각이 '이어지는 토막'으로 오기도 하고(PC),
+     '지금까지 전부'가 매번 다시 오기도 한다(안드로이드). 뒤 조각이 앞 조각을 품고 있으면 바꾸고, 아니면 잇는다. */
+  function joinParts(parts){
+    var out='';
+    for(var i=0;i<parts.length;i++){
+      var t=String(parts[i]||'').replace(/\s+/g,' ').trim(); if(!t)continue;
+      var a=out.toLowerCase(), b=t.toLowerCase();
+      if(!out) out=t;
+      else if(b.indexOf(a)===0) out=t;               // 앞의 것을 품은 더 긴 조각 — 바꾼다
+      else if(a.indexOf(b)===0) { /* 이미 들어 있는(더 짧은) 조각 — 버린다 */ }
+      else out=out+' '+t;
+    }
+    return out;
+  }
+  function goNow(my){                                  // 마이크가 실제로 켜졌다 — 이제 말해도 된다
+    if(cur!==my||my.done||my.live)return; my.live=true; clearTimeout(my.liveT);
+    stat(my.lang==='ko-KR'?'🎙️ 지금 말하세요 (한국어)':'🎙️ 지금 말하세요 (영어)','go');
+  }
   function startRec(){
     if(!cur||cur.done)return;
     var my=cur, r;
     try{ r=new SR(); }catch(e){ fail('nosr'); return; }
     rec=r; r.lang=my.lang; r.continuous=true; r.interimResults=true; r.maxAlternatives=1;
     var base=my.finals;                               // 다시 시작할 때마다 앞에서 확정된 말 뒤에 이어 붙인다
+    r.onstart=function(){ if(cur===my&&rec===r) my.goT=setTimeout(function(){ goNow(my); },350); };   // 켜지는 소리(띵)가 지난 뒤
+    r.onaudiostart=function(){ if(cur===my&&rec===r) goNow(my); };
     r.onresult=function(ev){
       if(cur!==my)return;
-      var f='', it='';
-      for(var i=0;i<ev.results.length;i++){ var t=ev.results[i][0].transcript; if(ev.results[i].isFinal)f+=t+' '; else it+=t; }
-      my.finals=(base+' '+f).replace(/\s+/g,' ').replace(/^ /,''); my.interim=it;
-      var show=(my.finals+' '+it).trim();
+      goNow(my);
+      var fs=[], it='';
+      for(var i=0;i<ev.results.length;i++){ var t=ev.results[i][0].transcript; if(ev.results[i].isFinal)fs.push(t); else it+=t; }
+      my.finals=joinParts([base].concat(fs)); my.interim=it.replace(/\s+/g,' ').trim();
+      var show=joinParts([my.finals,my.interim]);
       if(show){ $('me').textContent=show; $('me').className=''; send({type:'TALK_INTERIM',text:show.slice(0,200),n:my.n}); }
       armEnd();
     };
@@ -106,8 +129,11 @@
     r.onend=function(){
       if(cur!==my||my.done)return;
       if(rec===r)rec=null;
-      if((my.finals+my.interim).trim()){ armEnd(); }                       // 말은 들었다 — 끝 타이머가 마무리한다
-      my.reT=setTimeout(function(){ if(cur===my&&!my.done&&!rec)startRec(); },250);   // 브라우저가 스스로 끊었으면 다시 연다
+      /* ★ 브라우저가 스스로 끊었다(안드로이드는 말이 잠깐만 쉬어도 끊는다). 아직 확정되지 않은 앞부분을
+           '확정'으로 옮겨 둔다 — 예전에는 다시 시작하면서 이 앞부분을 버려 문장의 앞이 잘려 나갔다. */
+      if(my.interim){ my.finals=joinParts([my.finals,my.interim]); my.interim=''; }
+      if(my.finals){ armEnd(); }                                           // 말은 들었다 — 끝 타이머가 마무리한다
+      my.reT=setTimeout(function(){ if(cur===my&&!my.done&&!rec)startRec(); },document.hidden?1500:120);   // 바로 다시 연다(이 창이 가려져 있으면 천천히)
     };
     try{ r.start(); }catch(e){ my.reT=setTimeout(function(){ if(cur===my&&!my.done){ rec=null; startRec(); } },400); }
   }
@@ -118,10 +144,11 @@
   }
   function listen(lang,n){
     if(cur){ cur.done=true; clearTimers(); stopRec(); }
-    cur={n:n, lang:(lang==='ko'?'ko-KR':'en-US'), finals:'', interim:'', done:false, endT:null, maxT:null, reT:null};
+    cur={n:n, lang:(lang==='ko'?'ko-KR':'en-US'), finals:'', interim:'', done:false, live:false, endT:null, maxT:null, reT:null, liveT:null, goT:null};
     $('me').textContent='…'; $('me').className='dim';
-    stat(lang==='ko'?'듣고 있어요. 한국어로 말해 보세요':'듣고 있어요. 영어로 말해 보세요','on');
+    stat('잠깐만요… 마이크를 켜는 중','wait');          // 마이크가 실제로 켜지기 전에 말하면 앞부분이 안 들린다 — 켜진 뒤에 '지금 말하세요'
     var my=cur;
+    my.liveT=setTimeout(function(){ goNow(my); },1500); // 켜졌다는 소식을 안 주는 브라우저 대비
     my.maxT=setTimeout(function(){ if(cur===my)finish((my.finals+my.interim).trim()?'heard':'nomatch'); },LISTEN_MAX);
     startRec();
   }
@@ -133,12 +160,26 @@
     if(e.origin!==parentOrigin)return;
     var d=e.data||{};
     if(d.type==='TALK_INIT'){ stat('AI 의 말이 끝나면 듣기 시작해요','wait'); }
-    else if(d.type==='TALK_AI'){ $('ai').textContent=String(d.text||'').slice(0,400); if(!cur)stat('AI 가 말하는 중…','wait'); }
+    else if(d.type==='TALK_AI'){ var ae=$('ai'); ae.textContent=String(d.text||'').slice(-1500); ae.scrollTop=ae.scrollHeight; if(!cur)stat('AI 가 말하는 중…','wait'); }   // 학습앱이 이번 대답을 통째로 보낸다
     else if(d.type==='TALK_LISTEN'){ if(!SR){ send({type:'TALK_ERR',reason:'nosr'}); return; } listen(d.lang,Number(d.n)||0); }
     else if(d.type==='TALK_STOP'){ if(cur){ cur.done=true; clearTimers(); stopRec(); cur=null; } stat('잠깐 쉬어요','wait'); }
     else if(d.type==='TALK_BYE'){ if(cur){ cur.done=true; clearTimers(); stopRec(); cur=null; } stat('대화가 끝났어요. 이 창은 닫아도 돼요',''); }
   });
   $('closeBtn').addEventListener('click',function(){ try{ window.close(); }catch(e){} stat('이 창을 닫아 주세요',''); });
+
+  /* 박자: 폰에서는 이 창이 앞에 있고 학습앱 탭은 뒤에 있다. 뒤에 있는 탭은 시계가 느려지므로(1초 → 나중에는 1분),
+     앞에 있는 이 창이 0.2초마다 "지금 확인해 봐"를 보내 준다. 학생 정보는 실리지 않는다. */
+  if(opener_)setInterval(function(){ if(parentOrigin)send({type:'TALK_TICK'}); },200);
+  /* 이 창으로 돌아오면 곧바로 다시 듣는다(폰에서 다른 탭에 갔다 오면 브라우저가 듣기를 끊어 놓는다) */
+  document.addEventListener('visibilitychange',function(){
+    if(document.hidden||!cur||cur.done||rec)return;
+    clearTimeout(cur.reT); cur.live=false; stat('잠깐만요… 마이크를 켜는 중','wait');
+    var my=cur; clearTimeout(my.liveT); my.liveT=setTimeout(function(){ goNow(my); },1500);
+    startRec();
+  });
+  /* 대화하는 동안 화면이 꺼지지 않게(되는 기기에서만) */
+  function awake(){ try{ if(navigator.wakeLock&&document.visibilityState==='visible')navigator.wakeLock.request('screen').catch(function(){}); }catch(e){} }
+  if(opener_){ awake(); document.addEventListener('visibilitychange',awake); }
 
   if(!opener_){ stat('학습앱에서 [말로 대답하기]를 켜고 시작하면 이 창이 열려요',''); }
   else if(!SR){ stat('이 브라우저는 말로 대답하기가 안 돼요 (PC는 크롬을 써 주세요)',''); send({type:'TALK_READY',sr:false}); }
