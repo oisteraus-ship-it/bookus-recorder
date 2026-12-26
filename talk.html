@@ -25,6 +25,9 @@
   .foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}
   button{font:inherit;font-weight:700;min-height:46px;border-radius:12px;border:1.5px solid #8b5a2b;background:#fff;color:#8b5a2b;cursor:pointer;padding:8px 12px}
   button:focus-visible{outline:2px solid #8b5a2b;outline-offset:2px}
+  .warn{display:none;border:2px solid #d98a00;border-radius:14px;background:#fff6df;padding:12px;font-size:.95rem;font-weight:700;line-height:1.5}
+  .warn.on{display:block} .warn button{width:100%;margin-top:10px;background:#8b5a2b;color:#fff}
+  #goBtn{display:none;background:#1e7a4a;border-color:#1e7a4a;color:#fff}
   .note{font-size:.76rem;color:#8a7a66;line-height:1.4}
 </style>
 </head>
@@ -33,7 +36,10 @@
   <div id="stat" aria-live="polite">학습앱과 연결하는 중…</div>
   <div class="box"><div class="lab">AI 가 한 말</div><div id="ai"></div></div>
   <div class="box"><div class="lab">내가 한 말</div><div id="me" class="dim">아직 없어요</div></div>
+  <div class="warn" id="warn" role="alert"><span id="warnT">학습앱이 잠들었어요. 아래 단추를 눌러 학습앱으로 간 다음, 거기서 [🎙️ 듣는 창 보기]를 눌러 돌아오세요.</span>
+    <button id="wakeBtn" type="button">학습앱 깨우러 가기</button></div>
   <div class="foot">
+    <button id="goBtn" type="button">🎙️ 바로 말하기</button>
     <button id="closeBtn" type="button">⌨️ 그만 듣고 키보드로 답하기</button>
     <div class="note">이 창은 닫지 말고 그대로 두세요. AI 의 말이 끝나고 <b>초록색 "지금 말하세요"</b>가 뜨면 말해요. 처음 한 번은 마이크를 <b>허용</b>해 주세요.</div>
   </div>
@@ -44,8 +50,8 @@
    받아쓰기는 브라우저가 한다(요금 없음). 이 창에는 학생 정보도 키도 없다.
 
    주고받는 말 (postMessage)
-     이 창 → 학습앱 : TALK_READY{sr}  TALK_INTERIM{text,n}  TALK_HEARD{text,n}  TALK_NOMATCH{n}  TALK_ERR{reason}  TALK_TICK(0.2초마다)
-     학습앱 → 이 창 : TALK_INIT{lang}  TALK_AI{text}  TALK_LISTEN{lang,n}  TALK_STOP  TALK_BYE            */
+     이 창 → 학습앱 : TALK_READY{sr}  TALK_INTERIM{text,n}  TALK_HEARD{text,n}  TALK_NOMATCH{n}  TALK_ERR{reason}  TALK_TICK(0.2초마다)  TALK_GO(바로 말하기)
+     학습앱 → 이 창 : TALK_INIT{lang}  TALK_AI{text}  TALK_LISTEN{lang,n}  TALK_STOP  TALK_BYE  TALK_ALIVE{why}(1초마다) */
 (function(){
   var $=function(id){ return document.getElementById(id); };
   var SR=window.SpeechRecognition||window.webkitSpeechRecognition;
@@ -159,13 +165,31 @@
     if(!parentOrigin)parentOrigin=e.origin;
     if(e.origin!==parentOrigin)return;
     var d=e.data||{};
+    if(d.type==='TALK_ALIVE'){ aliveAt=Date.now(); why=String(d.why||''); return; }
+    bye=(d.type==='TALK_BYE');
+    if(aliveAt)aliveAt=Date.now();
     if(d.type==='TALK_INIT'){ stat('AI 의 말이 끝나면 듣기 시작해요','wait'); }
     else if(d.type==='TALK_AI'){ var ae=$('ai'); ae.textContent=String(d.text||'').slice(-1500); ae.scrollTop=ae.scrollHeight; if(!cur)stat('AI 가 말하는 중…','wait'); }   // 학습앱이 이번 대답을 통째로 보낸다
     else if(d.type==='TALK_LISTEN'){ if(!SR){ send({type:'TALK_ERR',reason:'nosr'}); return; } listen(d.lang,Number(d.n)||0); }
     else if(d.type==='TALK_STOP'){ if(cur){ cur.done=true; clearTimers(); stopRec(); cur=null; } stat('잠깐 쉬어요','wait'); }
-    else if(d.type==='TALK_BYE'){ if(cur){ cur.done=true; clearTimers(); stopRec(); cur=null; } stat('대화가 끝났어요. 이 창은 닫아도 돼요',''); }
+    else if(d.type==='TALK_BYE'){ if(cur){ cur.done=true; clearTimers(); stopRec(); cur=null; } stat('대화가 끝났어요! 아래 단추를 누르면 학습앱으로 돌아가요',''); $('closeBtn').textContent='학습앱으로 돌아가기'; }
   });
-  $('closeBtn').addEventListener('click',function(){ try{ window.close(); }catch(e){} stat('이 창을 닫아 주세요',''); });
+  /* 학습앱이 깨어 있나(2026-12-27). 안드로이드 크롬은 뒤로 간 탭을 1분 뒤에 얼린다 — 학습앱이 스스로 막지만, 그래도 얼면
+     학생이 하염없이 기다리지 않게 여기서 알려 준다. 옛 학습앱은 TALK_ALIVE 를 보내지 않으므로 그때는 아무것도 하지 않는다. */
+  var aliveAt=0, waitAt=Date.now(), why='', bye=false, goAt=0;
+  var WHY={think:'AI 가 생각하는 중…',send:'부엉이에게 말을 보내는 중…',owl:'부엉이가 말하는 중…',dev:'AI 가 말하는 중…'};
+  function look(){
+    var now=Date.now(), dead=!bye&&aliveAt>0&&now-aliveAt>6000&&!document.hidden;
+    $('warn').className=dead?'warn on':'warn';
+    if(cur||bye||dead||!aliveAt){ waitAt=now; $('goBtn').style.display='none'; return; }
+    if(WHY[why]&&now-goAt>1500&&$('stat').textContent!==WHY[why])stat(WHY[why],'wait');
+    $('goBtn').style.display=(now-waitAt>5000&&why!=='think')?'block':'none';          // 말이 길거나 멈춘 것 같을 때 스스로 넘어갈 수 있게
+  }
+  if(opener_)setInterval(look,500);
+  document.addEventListener('visibilitychange',function(){ if(!document.hidden&&aliveAt)aliveAt=Date.now(); });   // 이 창이 쉬다 온 것은 학습앱 탓이 아니다
+  $('goBtn').addEventListener('click',function(){ waitAt=goAt=Date.now(); stat('잠깐만요… 듣기로 바꾸는 중','wait'); send({type:'TALK_GO'}); });
+  $('wakeBtn').addEventListener('click',function(){ try{ opener_.focus(); }catch(e){} });
+  $('closeBtn').addEventListener('click',function(){ try{ if(opener_&&bye)opener_.focus(); }catch(e){} try{ window.close(); }catch(e){} stat('이 창을 닫아 주세요',''); });
 
   /* 박자: 폰에서는 이 창이 앞에 있고 학습앱 탭은 뒤에 있다. 뒤에 있는 탭은 시계가 느려지므로(1초 → 나중에는 1분),
      앞에 있는 이 창이 0.2초마다 "지금 확인해 봐"를 보내 준다. 학생 정보는 실리지 않는다. */
